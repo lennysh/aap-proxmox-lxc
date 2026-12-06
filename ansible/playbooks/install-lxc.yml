@@ -1,5 +1,5 @@
 ---
-# Wrapper playbook for AAP 2.7 containerized installation inside Proxmox LXC (Option A).
+# Wrapper playbook for the AAP 2.7 containerized installer on Proxmox LXC hosts.
 # Usage:
 #   ansible-playbook -i inventory -e @vars/lxc-overrides.yml playbooks/install-lxc.yml
 

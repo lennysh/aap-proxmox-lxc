@@ -10,3 +10,5 @@ ansible/collections/
 /proxmox/*.conf
 !/proxmox/*example*.conf
 **/.ssh/
+# Syncthing conflict copies
+*.sync-conflict-*

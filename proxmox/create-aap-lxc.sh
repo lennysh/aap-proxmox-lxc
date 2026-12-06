@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Provision a RHEL 9.6+ Proxmox LXC container configured for Option A (AAP 2.7 containerized installer).
+# Provision a RHEL 9.6+ Proxmox LXC container for the AAP 2.7 containerized installer.
 # Either pulls an OCI systemd image (default: registry.access.redhat.com/ubi9/ubi-init:latest)
 # via skopeo on PVE 9.1+, or uses a prebuilt vztmpl tarball (--template).
 set -euo pipefail

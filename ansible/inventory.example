@@ -1,4 +1,4 @@
-# Sample AAP 2.7 Containerized Growth Inventory for Proxmox LXC (Option A)
+# Sample AAP 2.7 containerized growth (all-in-one) inventory for a Proxmox LXC host
 # Copy to `ansible/inventory` and replace placeholder hostnames, IPs, and secrets.
 
 [automationgateway]

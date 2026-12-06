@@ -1,30 +1,31 @@
 # aap-proxmox-lxc
 
-Planning, Proxmox VE host/LXC provisioning helpers, and an Ansible wrapper playbook to deploy **Red Hat Ansible Automation Platform (AAP) 2.7** (`ansible.containerized_installer`) inside **Proxmox LXC containers** instead of KVM VMs (**Option A**: rootless Podman inside RHEL 9.6+ LXC hosts).
+Proxmox VE provisioning scripts and an Ansible wrapper playbook to deploy **Red Hat Ansible Automation Platform (AAP) 2.7** with the containerized installer (`ansible.containerized_installer`) onto **Proxmox LXC containers** instead of KVM VMs. Each CT is a RHEL 9 host running AAP's services as rootless Podman containers.
 
 > **Disclaimer / Supportability:** Red Hat does not support running AAP inside LXC containers. This repository is strictly for homelab exploration, density experiments, and Proxmox LXC testing.
 
-## Why Option A (Wrapper Playbook + LXC Hosts)?
+## How It Works
 
 The AAP 2.7 containerized installer (`ansible.containerized_installer.install`) manages ~15+ interdependent services (`automationgateway`, `automationcontroller`, `automationhub`, `automationeda`, `postgresql`, `redis`, `receptor`, etc.) connected over `network: host`, `127.0.0.1`, shared Unix sockets, Podman secrets, and `systemd --user` units.
 
-Running the installer **inside** RHEL 9.6+ Proxmox LXC hosts preserves the full installer lifecycle while isolating Proxmox/LXC workarounds into:
+Targeting RHEL 9 LXC hosts keeps the stock installer lifecycle intact. All Proxmox/LXC workarounds live in:
 1. Proxmox host & CT preparation ([`proxmox/`](./proxmox/)).
 2. A pre-install wrapper playbook ([`ansible/playbooks/install-lxc.yml`](./ansible/playbooks/install-lxc.yml)) and variable overrides ([`ansible/vars/lxc-overrides.yml`](./ansible/vars/lxc-overrides.yml)) that run *before* `import_playbook: ansible.containerized_installer.install` without modifying upstream installer code.
 
-See [`PLAN.md`](./PLAN.md) for the detailed technical design, exact installer constraints, and phased validation checklist.
+See [`DESIGN.md`](./DESIGN.md) for each installer constraint, where it is enforced, and how it is handled in LXC.
 
 ## Repository Layout
 
 ```text
 .
 ├── README.md
-├── PLAN.md
+├── DESIGN.md
 ├── proxmox/
 │   ├── pve-host-prep.sh        # Proxmox host sysctls + /etc/subuid & /etc/subgid setup
 │   ├── create-aap-lxc.sh       # Provision a single RHEL 9.x LXC CT (ubi9/ubi-init or vztmpl)
 │   ├── build-seed-ct.sh        # Build reusable golden RHEL 9.x Proxmox LXC template (e.g. VMID 399)
 │   ├── cluster.example.conf    # Declarative multi-node AAP topology (2x GW, 2x Ctrl, Hub, EDA, DB)
+│   ├── registry.example.conf   # registry.redhat.io credentials template (copy to registry.conf, gitignored)
 │   ├── provision-cluster.sh    # Clone seed into new PVE pool + generate Ansible inventory
 │   └── check-lxc-readiness.sh  # Validate LXC guest prerequisites before running AAP installer
 └── ansible/
@@ -36,7 +37,16 @@ See [`PLAN.md`](./PLAN.md) for the detailed technical design, exact installer co
         └── install-lxc.yml     # LXC preflight/prep play + import_playbook containerized installer
 ```
 
-## Quick Start (Planned Workflow)
+## Tested With
+
+- Proxmox VE 9.3.1 (kernel 7.0.14-30-pve, cgroup v2, ZFS rootfs), unprivileged CTs from `ubi9/ubi-init` (RHEL 9.9)
+- AAP 2.7 containerized setup `2.7-12` (online), ansible-core 2.14 on the control node
+- Topology: 1 gateway + 1 controller (hybrid) + 1 managed database, `redis_mode=standalone`, `automationmetrics_skip_install=true`
+- Result: installer `failed=0` on all nodes, gateway UI/API up, Demo Job Template ran successfully in the default EE
+
+Hub, EDA, Redis cluster mode, and separate execution/hop nodes are supported by the scripts but not yet validated.
+
+## Quick Start
 
 ### 1. Prepare the Proxmox VE Host (as `root` on PVE)
 
@@ -55,10 +65,11 @@ See [`PLAN.md`](./PLAN.md) for the detailed technical design, exact installer co
 1. Build a reusable RHEL 9.x seed template once (installs `sudo`, `openssh-server`, `ansible-core`, `podman`, `crun`, `slirp4netns`, `fuse-overlayfs`, `polkit`, `python3-cryptography`, `python3-psycopg2`, creates the `aap` user, scrubs `machine-id` / RHSM, and converts to a Proxmox template):
 
 ```bash
-./proxmox/build-seed-ct.sh --vmid 399 --rootfs Storage:30 --ssh-key ~/.ssh/id_ed25519.pub
+./proxmox/build-seed-ct.sh --vmid 399 --rootfs Storage:30 --ssh-key ~/.ssh/id_ed25519.pub \
+  --nameserver <dns-ip> --activation-key <key> --org <org-id>   # add --vlan <tag> if needed
 ```
 
-2. Copy [`proxmox/cluster.example.conf`](./proxmox/cluster.example.conf) to `proxmox/cluster.conf`, adjust node counts (`GW_COUNT=2`, `CONTROLLER_COUNT=2`, `HUB_COUNT=1`, `EDA_COUNT=2`, `DB_COUNT=1`, etc.), `VLAN_TAG`, and `IP_MODE` (`static`, `dhcp`, or `dhcp-to-static` to boot via DHCP and pin each leased IP as static), then provision the fleet and generate `ansible/inventory`:
+2. Copy [`proxmox/cluster.example.conf`](./proxmox/cluster.example.conf) to `proxmox/cluster.conf`, adjust node counts (`GW_COUNT=2`, `CONTROLLER_COUNT=2`, `HUB_COUNT=1`, `EDA_COUNT=2`, `DB_COUNT=1`, etc.), `VLAN_TAG`, and `IP_MODE` (`static`, `dhcp`, or `dhcp-to-static` to boot via DHCP and pin each leased IP as static), optionally point `REGISTRY_CONF` at a `registry.conf` (see [`registry.example.conf`](./proxmox/registry.example.conf)) so registry credentials land in the inventory, then provision the fleet and generate `ansible/inventory`:
 
 ```bash
 # Prompts for a new Proxmox resource pool name (verifies it doesn't already exist),
@@ -104,6 +115,8 @@ check-lxc-readiness
 | `dev0: path=/dev/net/tun,mode=0666` | Controller EE jobs run with `--network slirp4netns` (and EDA DEs use rootless networking), which needs `/dev/net/tun`. |
 | `systemd-firstboot` masked, `systemd-logind` unmasked (edited in the rootfs before first boot) | ubi-init ships an empty `machine-id`, so first boot otherwise blocks forever on the interactive firstboot wizard; logind is needed for lingering / `systemctl --user`. |
 | Persisted unique `/etc/machine-id` per clone (`systemd-machine-id-setup --commit`) | The installer derives each controller/EDA node UUID from `machine-id` when DMI `product_uuid` is unreadable (unprivileged CTs). |
+
+**Access:** `root` and `aap` have no passwords (locked). Use `pct enter <vmid>` from the PVE host, or SSH with the key passed via `--ssh-key` / `SSH_KEY_FILE` (as `aap`, then passwordless `sudo`). To use the Proxmox web console login, set one with `pct exec <vmid> -- passwd root` (do it on the seed before `pct template` to inherit it in clones).
 
 Network-namespace sysctls (`somaxconn`, `tcp_max_syn_backlog`, `ip_unprivileged_port_start`) are **not** pre-set: Proxmox rejects `lxc.sysctl.*` keys in CT configs. The installer sets them itself inside the CT's netns, which works in unprivileged CTs.
 
