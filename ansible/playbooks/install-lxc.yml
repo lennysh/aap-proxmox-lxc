@@ -1,0 +1,164 @@
+---
+# Wrapper playbook for AAP 2.7 containerized installation inside Proxmox LXC (Option A).
+# Usage:
+#   ansible-playbook -i inventory -e @vars/lxc-overrides.yml playbooks/install-lxc.yml
+
+- name: Proxmox LXC preflight and host-safe prep for AAP 2.7
+  hosts: automationcontroller:automationeda:automationgateway:automationhub:ansiblelightspeed:ansiblemcp:automationmetrics:database:execution_nodes:redis
+  any_errors_fatal: true
+  gather_facts: false
+  become: false
+  tasks:
+    - name: Gather host facts
+      ansible.builtin.setup:
+      become: true
+
+    - name: Gather regular user id, uid, and home dir
+      ansible.builtin.setup:
+        filter:
+          - 'ansible_user_id'
+          - 'ansible_user_uid'
+          - 'ansible_user_dir'
+
+    - name: Ensure tune_host_limits is disabled for LXC targets
+      ansible.builtin.assert:
+        that:
+          - not (tune_host_limits | default(true) | bool)
+        fail_msg: >-
+          tune_host_limits must be false in LXC (kernel.keys.* and fs.inotify.* cannot be written
+          inside LXC). Pass -e @vars/lxc-overrides.yml or set tune_host_limits=false in inventory.
+      when: ansible_virtualization_type | default('') == 'lxc'
+
+    - name: Verify Proxmox host-global sysctls are already at AAP minimums
+      ansible.builtin.slurp:
+        src: "/proc/sys/{{ item.key | replace('.', '/') }}"
+      register: _lxc_host_sysctls
+      loop:
+        - { key: 'kernel.keys.maxkeys', min: 4096 }
+        - { key: 'kernel.keys.maxbytes', min: 409600 }
+        - { key: 'fs.inotify.max_user_instances', min: 8192 }
+        - { key: 'fs.inotify.max_user_watches', min: 524288 }
+
+    - name: Assert host-global sysctls meet AAP minimums
+      ansible.builtin.assert:
+        that:
+          - (item.content | b64decode | trim | int) >= item.item.min
+        fail_msg: >-
+          {{ item.item.key }} is {{ item.content | b64decode | trim }} (< {{ item.item.min }}).
+          Run proxmox/pve-host-prep.sh on the Proxmox VE host first.
+      loop: "{{ _lxc_host_sysctls.results }}"
+      loop_control:
+        label: "{{ item.item.key }}"
+
+    - name: Check systemd-logind is active (needed for enable-linger and systemctl --user)
+      ansible.builtin.command: systemctl is-active systemd-logind.service
+      register: _lxc_logind
+      changed_when: false
+      failed_when: false
+
+    - name: Assert systemd-logind is active
+      ansible.builtin.assert:
+        that:
+          - _lxc_logind.stdout | trim == 'active'
+        fail_msg: >-
+          systemd-logind is '{{ _lxc_logind.stdout | trim }}'. ubi-init masks it; run
+          'sudo systemctl unmask --now systemd-logind' (build-seed-ct.sh does this for new seeds).
+
+    - name: Check /dev/net/tun (slirp4netns/pasta networking for EE and DE containers)
+      ansible.builtin.stat:
+        path: /dev/net/tun
+      register: _lxc_tun
+      when: >-
+        inventory_hostname in groups.get('automationcontroller', []) or
+        inventory_hostname in groups.get('automationeda', []) or
+        inventory_hostname in groups.get('execution_nodes', [])
+
+    - name: Assert /dev/net/tun is a character device
+      ansible.builtin.assert:
+        that:
+          - _lxc_tun.stat.exists
+          - _lxc_tun.stat.ischr | default(false)
+        fail_msg: >-
+          /dev/net/tun is missing. On the PVE host run
+          'pct set <vmid> --dev0 path=/dev/net/tun,mode=0666' and restart the CT (create-aap-lxc.sh does this).
+      when: _lxc_tun is not skipped
+
+    # Mirrors the installer's _system_uuid fact (roles/common/tasks/facts.yml). Privileged CTs on the
+    # same PVE host can read the host's DMI product_uuid, which would give every node the same UUID.
+    - name: Compute installer node UUID
+      ansible.builtin.set_fact:
+        _lxc_system_uuid: '{{ (ansible_product_uuid == "NA") | ternary(ansible_machine_id | to_uuid, ansible_product_uuid) }}'
+
+    - name: Assert installer node UUIDs are unique across all nodes
+      ansible.builtin.assert:
+        that:
+          - _uuids | length == _uuids | unique | length
+        fail_msg: >-
+          Duplicate node UUIDs detected ({{ _uuids | join(', ') }}). Use unprivileged CTs and ensure each
+          CT has a unique, persisted /etc/machine-id (systemd-machine-id-setup --commit).
+      vars:
+        _uuids: "{{ ansible_play_hosts | map('extract', hostvars, '_lxc_system_uuid') | list }}"
+      run_once: true
+
+    - name: Configure file descriptor limits (replacing skipped host_tuning ulimits)
+      when: not (tune_host_limits | default(true) | bool)
+      become: true
+      block:
+        - name: Ensure /etc/security/limits.d exists
+          ansible.builtin.file:
+            path: /etc/security/limits.d
+            state: directory
+            mode: '0755'
+            owner: root
+            group: root
+
+        - name: Write /etc/security/limits.d/99-aap-limits.conf
+          ansible.builtin.copy:
+            dest: /etc/security/limits.d/99-aap-limits.conf
+            mode: '0644'
+            owner: root
+            group: root
+            content: |
+              # Managed by aap-proxmox-lxc (mirrors AAP host_tuning ulimits)
+              {{ ansible_user_id }} soft nofile {{ lxc_nofile_limit_soft | default(524288) }}
+              {{ ansible_user_id }} hard nofile {{ lxc_nofile_limit_hard | default(524288) }}
+
+    - name: Ensure podman packages are present for early userns check
+      ansible.builtin.package:
+        name:
+          - crun
+          - podman
+          - slirp4netns
+          - fuse-overlayfs
+        state: present
+      become: true
+
+    - name: Ensure user has subuid/subgid mapping before rootless podman smoke test
+      ansible.containerized_installer.subuid:
+        user: '{{ ansible_user_id }}'
+      become: true
+
+    - name: Ensure user has subgid mapping before rootless podman smoke test
+      ansible.containerized_installer.subgid:
+        group: '{{ ansible_user_id }}'
+      become: true
+
+    - name: Verify rootless podman unshare works inside LXC
+      ansible.builtin.command: podman unshare id
+      changed_when: false
+
+    - name: Populate /etc/hosts for inventory nodes with explicit ansible_host IPs
+      ansible.builtin.lineinfile:
+        path: /etc/hosts
+        regexp: '\s{{ item | regex_escape }}(\s|$)'
+        line: "{{ hostvars[item].ansible_host }} {{ item }} {{ item.split('.')[0] }}"
+        state: present
+      become: true
+      loop: "{{ groups['all'] }}"
+      when:
+        - hostvars[item].ansible_host is defined
+        - hostvars[item].ansible_host != item
+        - hostvars[item].ansible_host not in ['localhost', '127.0.0.1', '::1']
+
+- name: Run AAP 2.7 containerized installer
+  ansible.builtin.import_playbook: ansible.containerized_installer.install

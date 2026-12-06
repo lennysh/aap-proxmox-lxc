@@ -1,0 +1,27 @@
+---
+# Extra-vars overrides for running ansible.containerized_installer.install inside Proxmox LXC.
+# Pass via: ansible-playbook -i inventory -e @vars/lxc-overrides.yml playbooks/install-lxc.yml
+#
+# IMPORTANT: Ansible `import_playbook` does NOT inherit `vars:` from earlier plays.
+# Keep these in extra-vars (`-e @vars/lxc-overrides.yml`) or inventory `[all:vars]`.
+
+# Skip host_tuning role (kernel.keys.* and fs.inotify.* sysctls are read-only in LXC;
+# apply them on the Proxmox VE host with proxmox/pve-host-prep.sh instead).
+tune_host_limits: false
+
+# Fallback PID limit written into ~/.config/containers/containers.conf when host_tuning is skipped.
+# (Matches roles/common/defaults/main.yml; lower if Proxmox host threads-max is smaller.)
+podman_default_pids_limit: 47644
+
+# ulimits applied by our pre-play (since host_tuning is disabled)
+lxc_nofile_limit_soft: 524288
+lxc_nofile_limit_hard: 524288
+
+# Optional fallback if net.ipv4.ip_unprivileged_port_start cannot be set to <= 80 inside your LXC netns:
+# Uncomment these and access Gateway at https://<host>:8443 instead of :443.
+# envoy_http_port: 8080
+# envoy_https_port: 8443
+
+# Optional fallback if net.core.somaxconn / tcp_max_syn_backlog cannot be raised to 4096 in LXC:
+# gateway_uwsgi_listen_queue_size: 1024
+# controller_uwsgi_listen_queue_size: 1024

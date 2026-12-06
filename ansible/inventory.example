@@ -1,0 +1,72 @@
+# Sample AAP 2.7 Containerized Growth Inventory for Proxmox LXC (Option A)
+# Copy to `ansible/inventory` and replace placeholder hostnames, IPs, and secrets.
+
+[automationgateway]
+aap-lxc-01.example.lan
+
+[automationcontroller]
+aap-lxc-01.example.lan
+
+[automationhub]
+aap-lxc-01.example.lan
+
+[automationeda]
+aap-lxc-01.example.lan
+
+[automationmetrics]
+aap-lxc-01.example.lan
+
+# [ansiblelightspeed]
+# aap-lxc-01.example.lan
+
+# [ansiblemcp]
+# aap-lxc-01.example.lan
+
+[database]
+aap-lxc-01.example.lan
+
+[all:vars]
+# Use `local` when running ansible-playbook directly inside the LXC CT as the `aap` user,
+# or `ssh` with `ansible_user=aap` when running from an external control node.
+ansible_connection=local
+# ansible_user=aap
+
+# Required for LXC (also set in vars/lxc-overrides.yml)
+tune_host_limits=false
+
+# Common AAP variables
+postgresql_admin_username=postgres
+postgresql_admin_password=<set your own>
+
+registry_username=<your RHN username>
+registry_password=<your RHN password>
+
+redis_mode=standalone
+
+# AAP Gateway
+gateway_admin_password=<set your own>
+gateway_pg_host=aap-lxc-01.example.lan
+gateway_pg_password=<set your own>
+
+# AAP Controller
+controller_admin_password=<set your own>
+controller_pg_host=aap-lxc-01.example.lan
+controller_pg_password=<set your own>
+controller_percent_memory_capacity=0.5
+
+# AAP Automation Hub
+hub_admin_password=<set your own>
+hub_pg_host=aap-lxc-01.example.lan
+hub_pg_password=<set your own>
+hub_seed_collections=false
+
+# AAP EDA Controller
+eda_admin_password=<set your own>
+eda_pg_host=aap-lxc-01.example.lan
+eda_pg_password=<set your own>
+
+# AAP Automation Metrics Service
+automationmetrics_pg_host=aap-lxc-01.example.lan
+automationmetrics_pg_password=<set your own>
+automationmetrics_controller_read_pg_host=aap-lxc-01.example.lan
+automationmetrics_controller_read_pg_password=<set your own>

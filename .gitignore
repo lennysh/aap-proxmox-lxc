@@ -1,0 +1,12 @@
+# Ansible runtime artifacts & credentials
+ansible/aap_install.log
+ansible/inventory
+ansible/*.retry
+ansible/collections/
+*.vault
+*.key
+*.crt
+*.pem
+/proxmox/*.conf
+!/proxmox/*example*.conf
+**/.ssh/
